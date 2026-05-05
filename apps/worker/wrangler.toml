@@ -1,0 +1,33 @@
+name = "blood-donation-api"
+main = "src/index.ts"
+compatibility_date = "2026-05-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Hyperdrive binding for Supabase Postgres.
+# Create with: wrangler hyperdrive create blood-donation-db --connection-string "postgresql://postgres.<project>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres"
+# Then paste the returned id below.
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "9c47f057d4ac41f68c8b2561e1edbe10"
+
+[[queues.producers]]
+binding = "NOTIFY_QUEUE"
+queue = "notifications-tiered"
+
+[[queues.consumers]]
+queue = "notifications-tiered"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 3
+dead_letter_queue = "notifications-dlq"
+
+# Optional safety sweeper — disabled by default. Uncomment to enable.
+# [triggers]
+# crons = ["* * * * *"]
+
+# Non-secret vars. Secrets go via `wrangler secret put`:
+#   CLERK_ISSUER          (e.g. https://clerk.your-app.com)
+#   ENCRYPTION_KEY        (64-char hex)
+#   EXPO_ACCESS_TOKEN     (optional, only if Expo project requires it)
+[vars]
+AUTH_MODE = "clerk"   # "clerk" verifies JWTs; "dev" falls back to X-User-Id header

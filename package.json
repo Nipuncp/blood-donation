@@ -1,0 +1,17 @@
+{
+  "name": "blood-donation",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace apps/api run dev",
+    "dev:worker": "npm --workspace apps/worker run dev",
+    "deploy:worker": "npm --workspace apps/worker run deploy",
+    "dev:mobile": "npm --workspace apps/mobile run start",
+    "build:api": "npm --workspace apps/api run build",
+    "lint": "npm --workspaces run lint --if-present",
+    "test": "npm --workspaces run test --if-present"
+  }
+}
