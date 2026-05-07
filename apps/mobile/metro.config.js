@@ -6,14 +6,16 @@ const monorepoRoot = path.resolve(projectRoot, '../..');
 
 const config = getDefaultConfig(projectRoot);
 
-config.watchFolders = [monorepoRoot];
+// Merge with Expo's defaults rather than overwriting — `expo doctor` flags
+// a bare assignment as a config drift.
+config.watchFolders = Array.from(
+  new Set([...(config.watchFolders ?? []), monorepoRoot]),
+);
 
 config.resolver.nodeModulesPaths = [
   path.resolve(projectRoot, 'node_modules'),
   path.resolve(monorepoRoot, 'node_modules'),
 ];
-
-config.resolver.unstable_enableSymlinks = true;
 
 // On web, force React/react-dom to resolve from monorepo root to avoid
 // duplicate React instances (the "Invalid hook call" crash). On native,
