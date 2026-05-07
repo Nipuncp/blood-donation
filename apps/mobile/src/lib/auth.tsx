@@ -1,9 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { getItem, setItem, deleteItem } from './storage';
+import { useAuth as useClerkAuth, useUser } from '@clerk/clerk-expo';
 import { apiFetch } from './api';
-
-const USER_ID_KEY = 'bloodlink_user_id';
-const ROLE_CACHE_KEY = 'bloodlink_role_cache';
 
 export interface RoleFlags {
   is_donor: boolean;
@@ -28,73 +25,155 @@ export type BootstrapState =
 
 interface AuthContextValue {
   userId: string | null;
+  email: string | null;
   isLoaded: boolean;
   bootstrapState: BootstrapState;
+  bootstrapError: string | null;
   role: RoleFlags | null;
   donor: DonorProfile | null;
-  signIn: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
   setAvailability: (available: boolean) => Promise<void>;
+  setRoleAfterPost: (roleFlags: RoleFlags) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [userId, setUserId] = useState<string | null>(null);
-  const [isLoaded, setIsLoaded] = useState(false);
+  const { isLoaded: clerkLoaded, isSignedIn, userId, getToken, signOut: clerkSignOut } = useClerkAuth();
+  const { user } = useUser();
+  const email = user?.primaryEmailAddress?.emailAddress ?? null;
+
   const [bootstrapState, setBootstrapState] = useState<BootstrapState>('idle');
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [role, setRole] = useState<RoleFlags | null>(null);
   const [donor, setDonor] = useState<DonorProfile | null>(null);
 
-  // Load persisted userId + cached role for instant first paint.
-  useEffect(() => {
-    (async () => {
-      const [storedUserId, storedRole] = await Promise.all([
-        getItem(USER_ID_KEY),
-        getItem(ROLE_CACHE_KEY),
-      ]);
-      setUserId(storedUserId);
-      if (storedRole) {
-        try {
-          setRole(JSON.parse(storedRole) as RoleFlags);
-        } catch {
-          // ignore corrupted cache
-        }
-      }
-      setIsLoaded(true);
-    })();
-  }, []);
+  const tokenGetter = useCallback(() => getToken(), [getToken]);
+
+  const fetchDonorProfile = useCallback(async (): Promise<DonorProfile | null> => {
+    try {
+      return await apiFetch<DonorProfile>(tokenGetter, '/donors/me');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      // 404 = donor row not yet created. Anything else (network, timeout) we
+      // still want to surface so the user can retry rather than silently
+      // landing on the registration screen.
+      if (msg.includes('404') || /not\s*found/i.test(msg)) return null;
+      throw e;
+    }
+  }, [tokenGetter]);
 
   const refresh = useCallback(async () => {
-    if (!userId) {
+    if (!isSignedIn || !userId) {
       setBootstrapState('idle');
       setRole(null);
       setDonor(null);
+      setBootstrapError(null);
       return;
     }
     setBootstrapState('loading');
+    setBootstrapError(null);
     try {
       let roleFlags: RoleFlags | null = null;
       try {
-        roleFlags = await apiFetch<RoleFlags>(userId, '/users/me');
-      } catch {
-        roleFlags = null; // 404 = unseen user
+        roleFlags = await apiFetch<RoleFlags>(tokenGetter, '/users/me');
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg.includes('404') || /not\s*found/i.test(msg)) {
+          roleFlags = null; // unseen user — go to role selection
+        } else {
+          console.warn('[bootstrap] /users/me failed', msg);
+          setBootstrapError(msg);
+          setBootstrapState('needs-role');
+          return;
+        }
       }
 
       if (!roleFlags) {
         setRole(null);
         setDonor(null);
-        await deleteItem(ROLE_CACHE_KEY);
         setBootstrapState('needs-role');
         return;
       }
 
       setRole(roleFlags);
-      await setItem(
-        ROLE_CACHE_KEY,
-        JSON.stringify({ is_donor: roleFlags.is_donor, is_recipient: roleFlags.is_recipient }),
-      );
+
+      if (!roleFlags.is_donor && !roleFlags.is_recipient) {
+        setDonor(null);
+        setBootstrapState('needs-role');
+        return;
+      }
+
+      if (roleFlags.is_donor) {
+        const donorProfile = await fetchDonorProfile();
+        if (!donorProfile) {
+          setDonor(null);
+          setBootstrapState('needs-donor-registration');
+          return;
+        }
+        setDonor(donorProfile);
+      } else {
+        setDonor(null);
+      }
+
+      setBootstrapState('ready');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn('[bootstrap] refresh failed', msg);
+      setBootstrapError(msg);
+      // Drop to needs-role so the UI is at least interactive — user can retry
+      // by re-selecting a role.
+      setBootstrapState('needs-role');
+    }
+  }, [isSignedIn, userId, tokenGetter, fetchDonorProfile]);
+
+  useEffect(() => {
+    if (!clerkLoaded) return;
+    if (isSignedIn && userId) {
+      refresh().catch(() => {});
+    } else {
+      setBootstrapState('idle');
+      setRole(null);
+      setDonor(null);
+      setBootstrapError(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clerkLoaded, isSignedIn, userId]);
+
+  const signOut = useCallback(async () => {
+    await clerkSignOut();
+    setRole(null);
+    setDonor(null);
+    setBootstrapState('idle');
+    setBootstrapError(null);
+  }, [clerkSignOut]);
+
+  const setAvailability = useCallback(
+    async (available: boolean) => {
+      if (!userId) return;
+      const previous = donor;
+      setDonor((d) => (d ? { ...d, availability: available } : d));
+      try {
+        await apiFetch(tokenGetter, '/donors/me/availability', {
+          method: 'PATCH',
+          body: JSON.stringify({ available }),
+        });
+      } catch (e) {
+        setDonor(previous);
+        throw e;
+      }
+    },
+    [userId, donor, tokenGetter],
+  );
+
+  // Use the response from POST /users/me directly to avoid a redundant
+  // GET /users/me round-trip immediately afterwards. Still fetches the donor
+  // profile if the user is now a donor (since that's a separate resource).
+  const setRoleAfterPost = useCallback(
+    async (roleFlags: RoleFlags) => {
+      setRole(roleFlags);
+      setBootstrapError(null);
 
       if (!roleFlags.is_donor && !roleFlags.is_recipient) {
         setDonor(null);
@@ -104,10 +183,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (roleFlags.is_donor) {
         try {
-          const donorProfile = await apiFetch<DonorProfile>(userId, '/donors/me');
+          const donorProfile = await fetchDonorProfile();
+          if (!donorProfile) {
+            setDonor(null);
+            setBootstrapState('needs-donor-registration');
+            return;
+          }
           setDonor(donorProfile);
-        } catch {
-          setDonor(null);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.warn('[bootstrap] /donors/me failed', msg);
+          setBootstrapError(msg);
           setBootstrapState('needs-donor-registration');
           return;
         }
@@ -116,71 +202,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       setBootstrapState('ready');
-    } catch (e) {
-      // network error — leave previous state, surface ready if we have cached role
-      setBootstrapState(role ? 'ready' : 'idle');
-      throw e;
-    }
-  }, [userId, role]);
-
-  // Trigger refresh whenever userId changes (after sign-in or load).
-  useEffect(() => {
-    if (!isLoaded) return;
-    if (userId) {
-      refresh().catch(() => {});
-    } else {
-      setBootstrapState('idle');
-      setRole(null);
-      setDonor(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId, isLoaded]);
-
-  const signIn = useCallback(async (email: string) => {
-    const id = `dev_${email.toLowerCase().trim().replace(/[^a-z0-9]/g, '_')}`;
-    await setItem(USER_ID_KEY, id);
-    setUserId(id);
-  }, []);
-
-  const signOut = useCallback(async () => {
-    await Promise.all([deleteItem(USER_ID_KEY), deleteItem(ROLE_CACHE_KEY)]);
-    setUserId(null);
-    setRole(null);
-    setDonor(null);
-    setBootstrapState('idle');
-  }, []);
-
-  const setAvailability = useCallback(
-    async (available: boolean) => {
-      if (!userId) return;
-      const previous = donor;
-      // optimistic
-      setDonor((d) => (d ? { ...d, availability: available } : d));
-      try {
-        await apiFetch(userId, '/donors/me/availability', {
-          method: 'PATCH',
-          body: JSON.stringify({ available }),
-        });
-      } catch (e) {
-        setDonor(previous);
-        throw e;
-      }
     },
-    [userId, donor],
+    [fetchDonorProfile],
   );
 
   return (
     <AuthContext.Provider
       value={{
-        userId,
-        isLoaded,
+        userId: userId ?? null,
+        email,
+        isLoaded: clerkLoaded,
         bootstrapState,
+        bootstrapError,
         role,
         donor,
-        signIn,
         signOut,
         refresh,
         setAvailability,
+        setRoleAfterPost,
       }}
     >
       {children}
@@ -192,4 +231,9 @@ export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
   return ctx;
+}
+
+export function useApiToken() {
+  const { getToken } = useClerkAuth();
+  return useCallback(() => getToken(), [getToken]);
 }

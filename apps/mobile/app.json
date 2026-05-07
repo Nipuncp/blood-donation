@@ -26,6 +26,21 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "3aa6671f-ca7e-4c82-9ba5-d10321e44649"
+      }
+    },
+    "owner": "nipuncp",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/3aa6671f-ca7e-4c82-9ba5-d10321e44649"
+    },
+    "plugins": [
+      "expo-web-browser"
+    ]
   }
 }

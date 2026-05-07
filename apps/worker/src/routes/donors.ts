@@ -1,7 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/auth.js';
-import { getSql } from '../db/client.js';
 import { encrypt } from '../lib/crypto.js';
 import { BLOOD_GROUPS, COOLDOWN_DAYS } from '../lib/constants.js';
 import type { Env, AppVariables } from '../types/env.js';
@@ -36,7 +35,7 @@ donorRoutes.post('/', async (c) => {
   const r = await parseJson(c, registerSchema);
   if (!r.ok) return r.res;
   const body = r.data;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
 
   const { encrypted, iv } = await encrypt(body.phone, c.env.ENCRYPTION_KEY);
 
@@ -73,7 +72,7 @@ donorRoutes.patch('/me/location', async (c) => {
   const clerkUserId = c.get('userId');
   const r = await parseJson(c, locationSchema);
   if (!r.ok) return r.res;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
 
   const [donor] = await sql`
     UPDATE donors
@@ -89,7 +88,7 @@ donorRoutes.patch('/me/availability', async (c) => {
   const clerkUserId = c.get('userId');
   const r = await parseJson(c, availabilitySchema);
   if (!r.ok) return r.res;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
 
   const [donor] = await sql`
     UPDATE donors SET availability = ${r.data.available}
@@ -102,7 +101,7 @@ donorRoutes.patch('/me/availability', async (c) => {
 
 donorRoutes.get('/me', async (c) => {
   const clerkUserId = c.get('userId');
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
   const [donor] = await sql`
     SELECT
       id, blood_group, availability, donation_count,
@@ -116,7 +115,7 @@ donorRoutes.get('/me', async (c) => {
 
 donorRoutes.get('/me/donations', async (c) => {
   const clerkUserId = c.get('userId');
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
   const [donor] = await sql`SELECT id FROM donors WHERE clerk_user_id = ${clerkUserId}`;
   if (!donor) return c.json({ message: 'Donor profile not found' }, 404);
 
@@ -132,7 +131,7 @@ donorRoutes.post('/me/push-token', async (c) => {
   const clerkUserId = c.get('userId');
   const r = await parseJson(c, tokenSchema);
   if (!r.ok) return r.res;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
   await sql`UPDATE donors SET push_token = ${r.data.token} WHERE clerk_user_id = ${clerkUserId}`;
   return c.json({ ok: true });
 });

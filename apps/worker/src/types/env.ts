@@ -1,3 +1,5 @@
+import type postgres from 'postgres';
+
 export interface Env {
   HYPERDRIVE: Hyperdrive;
   NOTIFY_QUEUE: Queue<NotificationMessage>;
@@ -15,4 +17,5 @@ export interface NotificationMessage {
 
 export type AppVariables = {
   userId: string;
+  sql: ReturnType<typeof postgres>;
 };

@@ -1,7 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/auth.js';
-import { getSql } from '../db/client.js';
 import { decrypt } from '../lib/crypto.js';
 import { scheduleNotificationTiers } from '../services/notifications.js';
 import { BLOOD_GROUPS, COOLDOWN_DAYS, MATCH_CANCEL_WINDOW_MINUTES } from '../lib/constants.js';
@@ -30,7 +29,7 @@ requestRoutes.post('/', async (c) => {
   const parsed = createSchema.safeParse(await c.req.json());
   if (!parsed.success) return c.json({ message: 'Invalid body', issues: parsed.error.issues }, 400);
   const body = parsed.data;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
 
   await sql`
     INSERT INTO users (clerk_user_id, is_recipient) VALUES (${clerkUserId}, TRUE)
@@ -50,7 +49,13 @@ requestRoutes.post('/', async (c) => {
     RETURNING id, blood_group, units, hospital_name, urgency, status, created_at
   `;
 
-  await scheduleNotificationTiers(c.env, req.id);
+  // Queue the notification tiers in the background so the user gets a fast
+  // 201 — they don't need to wait for the queue write to be confirmed.
+  c.executionCtx.waitUntil(
+    scheduleNotificationTiers(c.env, req.id).catch((e) =>
+      console.error('scheduleNotificationTiers failed', { id: req.id, err: String(e) }),
+    ),
+  );
   return c.json(req, 201);
 });
 
@@ -58,7 +63,7 @@ requestRoutes.post('/', async (c) => {
 // Freshly-created requests (radius=0) are visible within 5km — the first tier — to avoid a gap before the worker fires.
 requestRoutes.get('/open', async (c) => {
   const clerkUserId = c.get('userId');
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
   const [donor] = await sql`
     SELECT blood_group, location FROM donors WHERE clerk_user_id = ${clerkUserId}
   `;
@@ -100,7 +105,7 @@ requestRoutes.get('/open', async (c) => {
 requestRoutes.get('/:id', async (c) => {
   const parsed = idParam.safeParse({ id: c.req.param('id') });
   if (!parsed.success) return c.json({ message: 'Invalid id' }, 400);
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
   const [req] = await sql`
     SELECT id, blood_group, units, hospital_name, urgency, status, created_at
     FROM blood_requests WHERE id = ${parsed.data.id}
@@ -117,7 +122,7 @@ requestRoutes.patch('/:id/status', async (c) => {
   if (!parsedBody.success) return c.json({ message: 'Invalid body' }, 400);
   const id = parsedId.data.id;
   const body = parsedBody.data;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
 
   const [req] = await sql`
     SELECT id, status, recipient_clerk_id, last_tier_radius_km FROM blood_requests WHERE id = ${id}
@@ -140,7 +145,7 @@ requestRoutes.post('/:id/accept', async (c) => {
   const parsed = idParam.safeParse({ id: c.req.param('id') });
   if (!parsed.success) return c.json({ message: 'Invalid id' }, 400);
   const id = parsed.data.id;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
 
   const [donor] = await sql`
     SELECT id, full_name, phone_encrypted, phone_iv, blood_group
@@ -185,7 +190,7 @@ requestRoutes.post('/:id/cancel-match', async (c) => {
   const parsed = idParam.safeParse({ id: c.req.param('id') });
   if (!parsed.success) return c.json({ message: 'Invalid id' }, 400);
   const id = parsed.data.id;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
 
   const [donor] = await sql`SELECT id FROM donors WHERE clerk_user_id = ${clerkUserId}`;
   if (!donor) return c.json({ message: 'Donor profile not found' }, 403);
@@ -213,7 +218,7 @@ requestRoutes.post('/:id/complete', async (c) => {
   const parsed = idParam.safeParse({ id: c.req.param('id') });
   if (!parsed.success) return c.json({ message: 'Invalid id' }, 400);
   const id = parsed.data.id;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
 
   const [donor] = await sql`SELECT id, blood_group FROM donors WHERE clerk_user_id = ${clerkUserId}`;
   if (!donor) return c.json({ message: 'Donor profile not found' }, 403);

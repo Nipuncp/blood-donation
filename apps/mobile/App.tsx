@@ -1,14 +1,41 @@
 import React, { useEffect, useRef } from 'react';
 import { LogBox } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import * as SecureStore from 'expo-secure-store';
+import { ClerkProvider, type TokenCache } from '@clerk/clerk-expo';
 
 LogBox.ignoreLogs(['expo-notifications: Android Push notifications']);
 import { AppNavigator } from './src/navigation';
 import { registerForPushNotifications } from './src/lib/notifications';
 import { AuthProvider, useAuth } from './src/lib/auth';
+import { apiFetch } from './src/lib/api';
+import { useAuth as useClerkAuth } from '@clerk/clerk-expo';
+
+const tokenCache: TokenCache = {
+  async getToken(key) {
+    try {
+      return await SecureStore.getItemAsync(key);
+    } catch {
+      return null;
+    }
+  },
+  async saveToken(key, value) {
+    try {
+      await SecureStore.setItemAsync(key, value);
+    } catch {
+      // ignore
+    }
+  },
+};
+
+const publishableKey = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY;
+if (!publishableKey) {
+  throw new Error('Missing EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY in env');
+}
 
 function PushTokenRegistrar() {
   const { userId } = useAuth();
+  const { getToken } = useClerkAuth();
   const notificationListener = useRef<Notifications.EventSubscription | null>(null);
   const responseListener = useRef<Notifications.EventSubscription | null>(null);
 
@@ -18,10 +45,8 @@ function PushTokenRegistrar() {
     registerForPushNotifications().then(async (token) => {
       if (!token) return;
       try {
-        const apiUrl = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000';
-        await fetch(`${apiUrl}/donors/me/push-token`, {
+        await apiFetch(() => getToken(), '/donors/me/push-token', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
           body: JSON.stringify({ token }),
         });
       } catch (_) {}
@@ -34,16 +59,18 @@ function PushTokenRegistrar() {
       notificationListener.current?.remove();
       responseListener.current?.remove();
     };
-  }, [userId]);
+  }, [userId, getToken]);
 
   return null;
 }
 
 export default function App() {
   return (
-    <AuthProvider>
-      <PushTokenRegistrar />
-      <AppNavigator />
-    </AuthProvider>
+    <ClerkProvider publishableKey={publishableKey} tokenCache={tokenCache}>
+      <AuthProvider>
+        <PushTokenRegistrar />
+        <AppNavigator />
+      </AuthProvider>
+    </ClerkProvider>
   );
 }

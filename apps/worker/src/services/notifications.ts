@@ -21,6 +21,18 @@ export async function dispatchNotificationTier(
   msg: NotificationMessage,
 ): Promise<void> {
   const sql = getSql(env);
+  try {
+    await dispatch(env, sql, msg);
+  } finally {
+    await sql.end({ timeout: 5 });
+  }
+}
+
+async function dispatch(
+  env: Env,
+  sql: ReturnType<typeof getSql>,
+  msg: NotificationMessage,
+): Promise<void> {
   const { requestId, tier, radiusKm } = msg;
 
   const [request] = await sql`

@@ -1,42 +1,76 @@
-import { useMemo } from 'react';
-import { useAuth } from './auth';
+import { useMemo, useRef, useEffect } from 'react';
+import { useAuth as useClerkAuth } from '@clerk/clerk-expo';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000';
+const REQUEST_TIMEOUT_MS = 30_000;
 
-// When the worker is deployed with AUTH_MODE="clerk", callers must supply a
-// Clerk JWT via `token`. With AUTH_MODE="dev", `userId` is sent as X-User-Id
-// (matches the legacy Fastify API and current dev-mode auth.tsx).
+export type TokenGetter = () => Promise<string | null>;
+
 export async function apiFetch<T>(
-  userId: string | null,
+  getToken: TokenGetter | null,
   path: string,
-  options: RequestInit & { token?: string | null } = {},
+  options: RequestInit = {},
 ): Promise<T> {
-  const { token, ...rest } = options;
-  const hasBody = rest.body !== undefined && rest.body !== null;
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...rest,
-    headers: {
-      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(userId ? { 'X-User-Id': userId } : {}),
-      ...rest.headers,
-    },
-  });
+  const t0 = Date.now();
+  console.log('[api]', path, 'start');
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(err.message ?? `HTTP ${res.status}`);
+  let token: string | null = null;
+  try {
+    token = getToken ? await getToken() : null;
+  } catch (e) {
+    console.warn('[api]', path, 'getToken failed', e);
+    throw e;
   }
+  console.log('[api]', path, 'token len', token?.length ?? 0, 'in', Date.now() - t0, 'ms');
 
-  return res.json() as Promise<T>;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    const hasBody = options.body !== undefined && options.body !== null;
+    const res = await fetch(`${BASE_URL}${path}`, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...options.headers,
+      },
+    });
+
+    console.log('[api]', path, res.status, 'in', Date.now() - t0, 'ms');
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ message: res.statusText }));
+      throw new Error(err.message ?? `HTTP ${res.status}`);
+    }
+
+    return (await res.json()) as T;
+  } catch (e) {
+    if ((e as Error)?.name === 'AbortError') {
+      throw new Error(`Request to ${path} timed out after ${REQUEST_TIMEOUT_MS}ms`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
+// Returns a STABLE object that survives re-renders. Clerk's `getToken` ref
+// changes on every render, which would invalidate downstream useEffect /
+// useCallback / useFocusEffect deps and trigger fetch loops. We pin it to a
+// ref and call through that.
 export function useApi() {
-  const { userId } = useAuth();
+  const { getToken } = useClerkAuth();
+  const tokenRef = useRef(getToken);
+  useEffect(() => {
+    tokenRef.current = getToken;
+  }, [getToken]);
   return useMemo(
     () => ({
-      request: <T>(path: string, options: RequestInit = {}) => apiFetch<T>(userId, path, options),
+      request: <T>(path: string, options: RequestInit = {}) =>
+        apiFetch<T>(() => tokenRef.current(), path, options),
     }),
-    [userId],
+    [],
   );
 }

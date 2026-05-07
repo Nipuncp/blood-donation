@@ -2,6 +2,7 @@ import React from 'react';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useAuth } from '../lib/auth';
+import { useAuth as useClerkAuth } from '@clerk/clerk-expo';
 
 import { SignInScreen } from '../screens/SignInScreen';
 import { BootstrapScreen } from '../screens/BootstrapScreen';
@@ -33,11 +34,12 @@ export type RootStackParamList = {
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
 export function AppNavigator() {
-  const { userId, isLoaded, bootstrapState } = useAuth();
+  const { isLoaded, bootstrapState } = useAuth();
+  const { isSignedIn } = useClerkAuth();
   if (!isLoaded) return null;
 
   let group: 'auth' | 'bootstrap' | 'needs-role' | 'needs-donor' | 'ready';
-  if (!userId) group = 'auth';
+  if (!isSignedIn) group = 'auth';
   else if (bootstrapState === 'idle' || bootstrapState === 'loading') group = 'bootstrap';
   else if (bootstrapState === 'needs-role') group = 'needs-role';
   else if (bootstrapState === 'needs-donor-registration') group = 'needs-donor';

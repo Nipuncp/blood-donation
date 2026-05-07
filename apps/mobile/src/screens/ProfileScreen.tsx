@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import { View, Text, Switch, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, ScrollView } from 'react-native';
 import { useAuth } from '../lib/auth';
+import { useApi } from '../lib/api';
 
 export function ProfileScreen() {
-  const { userId, role, donor, setAvailability, signOut, refresh } = useAuth();
+  const { email, role, donor, setAvailability, signOut, refresh } = useAuth();
+  const { request } = useApi();
   const [busy, setBusy] = useState(false);
 
-  const displayName = userId ? userId.replace(/^dev_/, '').replace(/_/g, ' ') : '';
+  const displayName = email ?? '';
 
   async function toggle(value: boolean) {
     setBusy(true);
@@ -85,14 +87,10 @@ export function ProfileScreen() {
             onPress={async () => {
               // Flip role server-side to is_donor=true; refresh routes to needs-donor-registration.
               try {
-                await fetch(
-                  `${process.env.EXPO_PUBLIC_API_URL}/users/me`,
-                  {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'X-User-Id': userId ?? '' },
-                    body: JSON.stringify({ is_donor: true, is_recipient: true }),
-                  },
-                );
+                await request('/users/me', {
+                  method: 'POST',
+                  body: JSON.stringify({ is_donor: true, is_recipient: true }),
+                });
                 await refresh();
               } catch (e: unknown) {
                 Alert.alert('Error', e instanceof Error ? e.message : 'Could not update');

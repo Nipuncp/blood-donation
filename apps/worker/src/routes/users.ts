@@ -1,7 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/auth.js';
-import { getSql } from '../db/client.js';
 import { decrypt } from '../lib/crypto.js';
 import type { Env, AppVariables } from '../types/env.js';
 
@@ -19,8 +18,9 @@ userRoutes.post('/me', async (c) => {
   const parsed = roleSchema.safeParse(await c.req.json());
   if (!parsed.success) return c.json({ message: 'Invalid body', issues: parsed.error.issues }, 400);
   const body = parsed.data;
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
 
+  const dbT0 = Date.now();
   const [user] = await sql`
     INSERT INTO users (clerk_user_id, is_donor, is_recipient)
     VALUES (${clerkUserId}, ${body.is_donor}, ${body.is_recipient})
@@ -28,23 +28,26 @@ userRoutes.post('/me', async (c) => {
       SET is_donor = EXCLUDED.is_donor, is_recipient = EXCLUDED.is_recipient
     RETURNING id, clerk_user_id, is_donor, is_recipient
   `;
+  console.log('db-timing POST /users/me', { ms: Date.now() - dbT0 });
   return c.json(user);
 });
 
 userRoutes.get('/me', async (c) => {
   const clerkUserId = c.get('userId');
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
+  const dbT0 = Date.now();
   const [user] = await sql`
     SELECT id, clerk_user_id, is_donor, is_recipient, created_at
     FROM users WHERE clerk_user_id = ${clerkUserId}
   `;
+  console.log('db-timing GET /users/me', { ms: Date.now() - dbT0 });
   if (!user) return c.json({ message: 'User not found' }, 404);
   return c.json(user);
 });
 
 userRoutes.get('/me/requests', async (c) => {
   const clerkUserId = c.get('userId');
-  const sql = getSql(c.env);
+  const sql = c.get('sql');
   const rows = await sql`
     SELECT
       br.id,
